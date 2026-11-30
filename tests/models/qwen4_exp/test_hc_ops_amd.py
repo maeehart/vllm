@@ -315,3 +315,85 @@ def test_gated_residual_two_stage_needs_bf16(
     with torch.device("cuda"):
         module = hyperconnection.GatedResidual(config)
     assert module.hc_two_stage_max_tokens == 0
+
+
+def _fused_module(monkeypatch: pytest.MonkeyPatch, use_combine: bool):
+    """A GatedResidual with the fused decode-sized site on, random weights, and
+    the padding rows of the merged down+inject weight left zero."""
+    from vllm.models.qwen4_exp.common.hyperconnection import HyperConnectionConfig
+
+    monkeypatch.setenv("VLLM_QWEN4_FUSED_HC", "1")
+    config = HyperConnectionConfig(
+        hc_count=HC,
+        hidden_size=HIDDEN_SIZE,
+        hc_lowrank=LORA_RANK,
+        rms_norm_eps=EPS,
+        hc_per_branch_norm=True,
+    )
+    with torch.device("cuda"):
+        module = hyperconnection.GatedResidual(config, use_combine=use_combine)
+    assert module._fused_ok
+    set_random_seed(0)
+    with torch.no_grad():
+        module.hc_norm.weight.copy_(_randn(HYPER_HIDDEN_SIZE))
+        if use_combine:
+            w = module.input_mix_weight_down_block_inject.weight
+            w.copy_(_randn(DOWN_N, HYPER_HIDDEN_SIZE) / HYPER_HIDDEN_SIZE**0.5)
+            w[LORA_RANK + HC :] = 0
+        else:
+            module.input_mix_weight_down.weight.copy_(
+                _randn(LORA_RANK, HYPER_HIDDEN_SIZE) / HYPER_HIDDEN_SIZE**0.5
+            )
+        module.input_mix_weight_up.weight.copy_(
+            _randn(HYPER_HIDDEN_SIZE, LORA_RANK) / LORA_RANK**0.5
+        )
+    module.process_weights_after_loading()
+    return module
+
+
+# The fused decode-sized site (VLLM_QWEN4_FUSED_HC=1) against the unfused path of
+# the same module, in all three call modes. 1-4 tokens of combine_and_mix stay on
+# the AITER two-stage kernels, 5-128 tokens take the fused kernels, and 129 tokens
+# take the Triton chain.
+@pytest.mark.skipif(
+    not hyperconnection._on_gfx950_rocm(), reason="the fused HC site needs gfx950"
+)
+@pytest.mark.parametrize("use_combine", [True, False])
+@pytest.mark.parametrize("num_tokens", [1, 4, 5, 12, 48, 128, 129])
+def test_gated_residual_fused_site_matches_unfused(
+    dist_init,
+    aiter_enabled: None,
+    monkeypatch: pytest.MonkeyPatch,
+    num_tokens: int,
+    use_combine: bool,
+) -> None:
+    module = _fused_module(monkeypatch, use_combine)
+    residual = _randn(num_tokens, HYPER_HIDDEN_SIZE)
+    block_output = _randn(num_tokens, HIDDEN_SIZE)
+    injection = _randn(num_tokens, DOWN_N)[:, LORA_RANK : LORA_RANK + HC]
+
+    with torch.no_grad():
+        _, fused_input, fused_injection = module.mix(residual)
+        _, ref_input, ref_injection = module._mix_unfused(residual)
+        torch.testing.assert_close(fused_input, ref_input, atol=3e-2, rtol=2e-2)
+        if use_combine:
+            torch.testing.assert_close(
+                fused_injection.float(), ref_injection.float(), atol=3e-2, rtol=2e-2
+            )
+        else:
+            assert fused_injection is None
+
+        if not use_combine:
+            return
+        fused = module.combine_and_mix(residual, block_output, injection)
+        ref = module._combine_and_mix_unfused(residual, block_output, injection)
+        torch.testing.assert_close(fused[0], ref[0])
+        torch.testing.assert_close(fused[1], ref[1], atol=3e-2, rtol=2e-2)
+        torch.testing.assert_close(
+            fused[2].float(), ref[2].float(), atol=3e-2, rtol=2e-2
+        )
+
+        fused_out = module.combine(residual, block_output, injection)
+        torch.testing.assert_close(
+            fused_out, _ref_hc_combine(residual, block_output, injection)
+        )
