@@ -155,6 +155,73 @@ def test_amd_decode_score_split_launch_policy(
     )
 
 
+@pytest.mark.parametrize(
+    (
+        "num_reqs",
+        "num_idx_heads",
+        "head_dim",
+        "block_size_q",
+        "query_dtype",
+        "cache_dtype",
+        "is_gfx942",
+        "expected",
+    ),
+    [
+        # One index head with the fp8 cache: a 16-position tile, and a KV split
+        # that stays at 64 or more however many request rows the graph pads in.
+        (1, 1, 128, 1, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 256)),
+        (16, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 256)),
+        (64, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 256)),
+        (65, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 128)),
+        (256, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 64)),
+        (
+            1024,
+            1,
+            128,
+            16,
+            torch.float8_e4m3fnuz,
+            torch.float8_e4m3fnuz,
+            True,
+            (16, 64),
+        ),
+        # Every other shape keeps the generic launch.
+        (16, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, False, None),
+        (16, 2, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, None),
+        (16, 1, 64, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, None),
+        (16, 1, 128, 32, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, None),
+        (16, 1, 128, 4, torch.bfloat16, torch.float8_e4m3fnuz, True, None),
+        (16, 1, 128, 4, torch.bfloat16, torch.bfloat16, True, None),
+        (16, 1, 128, 4, torch.float8_e4m3fn, torch.float8_e4m3fn, True, None),
+    ],
+)
+def test_amd_decode_score_gfx942_fp8_launch_policy(
+    num_reqs: int,
+    num_idx_heads: int,
+    head_dim: int,
+    block_size_q: int,
+    query_dtype: torch.dtype,
+    cache_dtype: torch.dtype,
+    is_gfx942: bool,
+    expected: tuple[int, int] | None,
+):
+    from vllm.models.minimax_m3.amd.ops.index_topk import (
+        _decode_score_gfx942_fp8_launch_policy,
+    )
+
+    assert (
+        _decode_score_gfx942_fp8_launch_policy(
+            num_reqs,
+            num_idx_heads,
+            head_dim,
+            block_size_q,
+            query_dtype,
+            cache_dtype,
+            is_gfx942=is_gfx942,
+        )
+        == expected
+    )
+
+
 @pytest.mark.parametrize("num_reqs", range(1, 12))
 def test_amd_balanced_decode_score_mapping_exact_coverage(num_reqs: int):
     from vllm.models.minimax_m3.amd.ops.index_topk import (

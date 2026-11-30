@@ -36,6 +36,12 @@ DECODE_SCORE_GFX950_HIGH_BATCH_TARGET_GRID = 1024
 MIN_DECODE_SCORE_GFX950_HIGH_BATCH_REQUESTS = 20
 MAX_DECODE_SCORE_GFX950_HIGH_BATCH_REQUESTS = 64
 MAX_DECODE_SCORE_KV_CHUNKS = 256
+# gfx942 with the fp8 index cache: the query tile is padded to 16 head-positions
+# so the score dot lowers to the fp8 MFMA, and the KV split no longer shrinks
+# with the request rows a full CUDA graph pads in.
+DECODE_SCORE_GFX942_FP8_HEAD_POSITIONS = 16
+DECODE_SCORE_GFX942_FP8_TARGET_GRID = 16384
+MIN_DECODE_SCORE_GFX942_FP8_KV_CHUNKS = 64
 DECODE_TOPK_BLOCKS_PER_CHUNK = 512
 DECODE_TOPK_SHORT_BLOCKS_PER_CHUNK = 128
 MAX_DECODE_TOPK_FAST_CHUNKS = 16
@@ -95,6 +101,50 @@ def _decode_score_split_launch_policy(
         ),
     )
     return 1 << (target.bit_length() - 1), use_high_batch_config
+
+
+def _decode_score_gfx942_fp8_launch_policy(
+    num_reqs: int,
+    num_idx_heads: int,
+    head_dim: int,
+    block_size_q: int,
+    query_dtype: torch.dtype,
+    cache_dtype: torch.dtype,
+    *,
+    is_gfx942: bool,
+) -> tuple[int, int] | None:
+    """Choose the query tile and KV split for the fp8 index cache on gfx942.
+
+    Returns `(block_size_q, num_kv_chunks)`, or None to keep the generic launch.
+
+    Covers one local index head (TP4 and TP8), the measured shape. A tile
+    under 16 head-positions lowers the 128 x 128 fp8 dot to scalar
+    multiply-adds, so the tile is padded to 16 and the dot becomes
+    `v_mfma_f32_16x16x32_fp8_fp8`. The padded positions are masked by the
+    kernel's `q_mask`.
+
+    The generic split divides a 512-program budget by `num_reqs`. A full CUDA
+    graph pads `num_reqs` with zero-length rows, whose programs return at once,
+    so the live requests are left with as few as 2 chunks each. Here the split
+    keeps at least 64 chunks a request.
+    """
+    if not (
+        is_gfx942
+        and head_dim == 128
+        and query_dtype == torch.float8_e4m3fnuz
+        and cache_dtype == torch.float8_e4m3fnuz
+        and num_idx_heads == 1
+        and block_size_q <= DECODE_SCORE_GFX942_FP8_HEAD_POSITIONS
+    ):
+        return None
+    target = max(
+        MIN_DECODE_SCORE_GFX942_FP8_KV_CHUNKS,
+        min(
+            MAX_DECODE_SCORE_KV_CHUNKS,
+            DECODE_SCORE_GFX942_FP8_TARGET_GRID // max(1, num_reqs),
+        ),
+    )
+    return DECODE_SCORE_GFX942_FP8_HEAD_POSITIONS, 1 << (target.bit_length() - 1)
 
 
 def _decode_topk_launch_policy(
@@ -1474,10 +1524,12 @@ def minimax_m3_index_decode(
     pdl_kwargs: dict[str, bool | int] = {}
     if use_pdl:
         pdl_kwargs.update({"launch_pdl": True})
+    is_gfx942 = False
     is_gfx950 = False
     if current_platform.is_rocm():
-        from vllm.platforms.rocm import on_gfx950
+        from vllm.platforms.rocm import on_gfx942, on_gfx950
 
+        is_gfx942 = on_gfx942()
         is_gfx950 = on_gfx950()
     # Multi-head spec decode scores a wider head-position tile per K block;
     # reduce stages to ease memory/register pressure on the fallback path.
@@ -1550,6 +1602,18 @@ def minimax_m3_index_decode(
             num_idx_heads > 1 and max_decode_query_len > 1
         ):
             score_kwargs.update({"num_warps": 2, "num_stages": 1})
+        gfx942_fp8_launch = _decode_score_gfx942_fp8_launch_policy(
+            num_reqs,
+            num_idx_heads,
+            head_dim,
+            BLOCK_SIZE_Q,
+            idx_q.dtype,
+            index_kv_cache.dtype,
+            is_gfx942=is_gfx942,
+        )
+        if gfx942_fp8_launch is not None:
+            BLOCK_SIZE_Q, num_kv_chunks = gfx942_fp8_launch
+            score_kwargs.update({"num_warps": 4, "num_stages": 1})
         grid_score = (num_reqs, num_kv_chunks)
         _decode_index_score_kernel[grid_score](
             idx_q,

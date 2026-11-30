@@ -159,6 +159,90 @@ def test_bf16_query_against_fp8_cache_decode_topk_matches_bf16() -> None:
 
 @pytest.mark.skipif(
     not (current_platform.is_rocm() and FP8_SUPPORTED),
+    reason="ROCm gfx942 fp8 decode score launch",
+)
+@pytest.mark.parametrize("query_len", [1, 4])
+@pytest.mark.parametrize("padded_requests", [3, 64, 256])
+@torch.inference_mode()
+def test_gfx942_fp8_decode_score_launch_matches_generic(
+    monkeypatch: pytest.MonkeyPatch, query_len: int, padded_requests: int
+) -> None:
+    """The gfx942 fp8 launch must select the blocks the generic launch selects.
+
+    The gfx942 launch pads the query tile to 16 head-positions and keeps the KV
+    split when a full CUDA graph pads the request rows. Both launches run the
+    same kernel over the same fp8 operands with fp32 accumulation, so the
+    selected block ids must be identical, also for the zero-length padded rows.
+    """
+    from vllm.models.minimax_m3.amd.ops import index_topk
+
+    dev = "cuda"
+    live = 3
+    gen = torch.Generator().manual_seed(11)
+    seq = torch.tensor([96 * PAGE + 37, 40 * PAGE, 17 * PAGE + 1], dtype=torch.int32)
+    pages = (seq + PAGE - 1) // PAGE
+    max_pages = int(pages.max())
+    block_table = torch.zeros(padded_requests, max_pages, dtype=torch.int32)
+    order = torch.randperm(int(pages.sum()), generator=gen).to(torch.int32)
+    start = 0
+    for request in range(live):
+        count = int(pages[request])
+        block_table[request, :count] = order[start : start + count]
+        start += count
+    seq_lens = torch.zeros(padded_requests, dtype=torch.int32)
+    seq_lens[:live] = seq
+    cache = torch.randn(int(pages.sum()), PAGE, HEAD_DIM, generator=gen).mul(0.5)
+    query = torch.zeros(padded_requests * query_len, HEADS, HEAD_DIM)
+    query[: live * query_len] = torch.randn(
+        live * query_len, HEADS, HEAD_DIM, generator=gen
+    ).mul(0.5)
+    cache = cache.to(dev).to(FP8_DTYPE)
+    query = query.to(dev).to(FP8_DTYPE)
+    block_table = block_table.to(dev)
+    seq_lens = seq_lens.to(dev)
+
+    def select() -> torch.Tensor:
+        return index_topk.minimax_m3_index_decode(
+            query,
+            cache,
+            block_table,
+            seq_lens,
+            int(seq.max()),
+            TOPK,
+            0,
+            1,
+            HEADS,
+            query_len,
+            query_len,
+        ).clone()
+
+    assert (
+        index_topk._decode_score_gfx942_fp8_launch_policy(
+            padded_requests,
+            HEADS,
+            HEAD_DIM,
+            query_len,
+            query.dtype,
+            cache.dtype,
+            is_gfx942=True,
+        )
+        is not None
+    )
+    tuned = select()
+    monkeypatch.setattr(
+        index_topk,
+        "_decode_score_gfx942_fp8_launch_policy",
+        lambda *args, **kwargs: None,
+    )
+    generic = select()
+    assert torch.equal(tuned, generic)
+    # Each live query row selects 16 blocks of its own request.
+    live_rows = tuned[0, : live * query_len]
+    assert int((live_rows >= 0).sum()) == live * query_len * TOPK
+
+
+@pytest.mark.skipif(
+    not (current_platform.is_rocm() and FP8_SUPPORTED),
     reason="ROCm gfx942 Triton index-cache insert",
 )
 @torch.inference_mode()
