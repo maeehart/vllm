@@ -121,8 +121,8 @@ def _decode_score_gfx942_fp8_launch_policy(
     2 to 15 head-positions lowers the 128 x 128 fp8 dot to scalar
     multiply-adds, so it is padded to 16 and the dot becomes
     `v_mfma_f32_16x16x32_fp8_fp8`. The padded positions are masked by the
-    kernel's `q_mask`. One query row keeps its tile of 1, which measured no
-    slower than the padded tile.
+    kernel's `q_mask`. One query row keeps its tile of 1: padding it measured
+    slower with one request.
 
     The generic split divides a 512-program budget by `num_reqs`. A full CUDA
     graph pads `num_reqs` with zero-length rows, whose programs return at once,
