@@ -167,9 +167,11 @@ def test_amd_decode_score_split_launch_policy(
         "expected",
     ),
     [
-        # One index head with the fp8 cache: a 16-position tile, and a KV split
-        # that stays at 64 or more however many request rows the graph pads in.
-        (1, 1, 128, 1, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 256)),
+        # One index head with the fp8 cache: a 16-position tile for more than
+        # one query row, and a KV split that stays at 64 or more however many
+        # request rows the graph pads in.
+        (1, 1, 128, 1, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (1, 256)),
+        (256, 1, 128, 1, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (1, 64)),
         (16, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 256)),
         (64, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 256)),
         (65, 1, 128, 4, torch.float8_e4m3fnuz, torch.float8_e4m3fnuz, True, (16, 128)),
@@ -220,6 +222,30 @@ def test_amd_decode_score_gfx942_fp8_launch_policy(
         )
         == expected
     )
+
+
+@pytest.mark.parametrize("block_size_q", [2, 4, 8, 16])
+@pytest.mark.parametrize(
+    ("num_reqs", "num_kv_chunks"),
+    [(1, 256), (16, 256), (64, 256), (65, 128), (256, 64), (512, 64), (1024, 64)],
+)
+def test_amd_decode_score_gfx942_fp8_multi_row_tile(
+    block_size_q: int, num_reqs: int, num_kv_chunks: int
+):
+    """More than one query row always launches the 16-position tile."""
+    from vllm.models.minimax_m3.amd.ops.index_topk import (
+        _decode_score_gfx942_fp8_launch_policy,
+    )
+
+    assert _decode_score_gfx942_fp8_launch_policy(
+        num_reqs,
+        1,
+        128,
+        block_size_q,
+        torch.float8_e4m3fnuz,
+        torch.float8_e4m3fnuz,
+        is_gfx942=True,
+    ) == (16, num_kv_chunks)
 
 
 @pytest.mark.parametrize("num_reqs", range(1, 12))

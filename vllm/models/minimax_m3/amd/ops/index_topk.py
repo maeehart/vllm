@@ -117,11 +117,12 @@ def _decode_score_gfx942_fp8_launch_policy(
 
     Returns `(block_size_q, num_kv_chunks)`, or None to keep the generic launch.
 
-    Covers one local index head (TP4 and TP8), the measured shape. A tile
-    under 16 head-positions lowers the 128 x 128 fp8 dot to scalar
-    multiply-adds, so the tile is padded to 16 and the dot becomes
+    Covers one local index head (TP4 and TP8), the measured shape. A tile of
+    2 to 15 head-positions lowers the 128 x 128 fp8 dot to scalar
+    multiply-adds, so it is padded to 16 and the dot becomes
     `v_mfma_f32_16x16x32_fp8_fp8`. The padded positions are masked by the
-    kernel's `q_mask`.
+    kernel's `q_mask`. One query row keeps its tile of 1, which measured no
+    slower than the padded tile.
 
     The generic split divides a 512-program budget by `num_reqs`. A full CUDA
     graph pads `num_reqs` with zero-length rows, whose programs return at once,
@@ -144,7 +145,9 @@ def _decode_score_gfx942_fp8_launch_policy(
             DECODE_SCORE_GFX942_FP8_TARGET_GRID // max(1, num_reqs),
         ),
     )
-    return DECODE_SCORE_GFX942_FP8_HEAD_POSITIONS, 1 << (target.bit_length() - 1)
+    if block_size_q > 1:
+        block_size_q = DECODE_SCORE_GFX942_FP8_HEAD_POSITIONS
+    return block_size_q, 1 << (target.bit_length() - 1)
 
 
 def _decode_topk_launch_policy(
