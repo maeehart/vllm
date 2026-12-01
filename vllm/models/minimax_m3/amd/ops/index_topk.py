@@ -37,8 +37,8 @@ MIN_DECODE_SCORE_GFX950_HIGH_BATCH_REQUESTS = 20
 MAX_DECODE_SCORE_GFX950_HIGH_BATCH_REQUESTS = 64
 MAX_DECODE_SCORE_KV_CHUNKS = 256
 # gfx942 with the fp8 index cache: the query tile is padded to 16 head-positions
-# so the score dot lowers to the fp8 MFMA, and the KV split no longer shrinks
-# with the request rows a full CUDA graph pads in.
+# so the score dot lowers to the fp8 MFMA, and each request row gets 64 to 256
+# KV chunks instead of 512 // rows.
 DECODE_SCORE_GFX942_FP8_HEAD_POSITIONS = 16
 DECODE_SCORE_GFX942_FP8_TARGET_GRID = 16384
 MIN_DECODE_SCORE_GFX942_FP8_KV_CHUNKS = 64
@@ -124,10 +124,11 @@ def _decode_score_gfx942_fp8_launch_policy(
     kernel's `q_mask`. One query row keeps its tile of 1: padding it measured
     slower with one request.
 
-    The generic split divides a 512-program budget by `num_reqs`. A full CUDA
-    graph pads `num_reqs` with zero-length rows, whose programs return at once,
-    so the live requests are left with as few as 2 chunks each. Here the split
-    keeps at least 64 chunks a request.
+    The generic split gives each request row `512 // num_reqs` KV chunks: 32
+    at 16 rows, 8 at 64, and fewer still when a full CUDA graph pads the launch
+    with zero-length rows. At 32 chunks the kernel's time follows the longest
+    context in the batch. Here each row gets `16384 // num_reqs` chunks, kept
+    between 64 and 256.
     """
     if not (
         is_gfx942
@@ -1615,6 +1616,7 @@ def minimax_m3_index_decode(
             is_gfx942=is_gfx942,
         )
         if gfx942_fp8_launch is not None:
+            # One stage: the 16-wide tile compiles to 74 VGPRs, 91 with two.
             BLOCK_SIZE_Q, num_kv_chunks = gfx942_fp8_launch
             score_kwargs.update({"num_warps": 4, "num_stages": 1})
         grid_score = (num_reqs, num_kv_chunks)
