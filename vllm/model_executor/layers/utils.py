@@ -487,7 +487,13 @@ def rocm_unquantized_gemm_impl(
 
         return linear_batch_invariant(x, weight, bias)
 
-    from vllm.platforms.rocm import on_gfx1x, on_gfx9, on_gfx11, on_gfx950, on_rdna4
+    from vllm.platforms.rocm import (
+        on_gfx11,
+        on_gfx1x,
+        on_gfx9,
+        on_gfx950,
+        on_rdna4,
+    )
 
     n = x.numel() // x.size(-1)
     m = weight.shape[0]
@@ -550,8 +556,16 @@ def rocm_unquantized_gemm_impl(
         out = ops.swmmac_gemm(x_view, weight, m, cu_count, bias)
         return out.reshape(*x.shape[:-1], out.shape[-1])
 
-    skinny_gemm_enabled = (
+    # An explicit setting always wins. When it is unset, RDNA4 skips this path
+    # because disabling it measured 3.4 -> 17.4 tok/s decode on gfx1201, while
+    # every other architecture keeps the stock default.
+    skinny_wanted = (
         envs.VLLM_ROCM_USE_SKINNY_GEMM
+        if envs.is_set("VLLM_ROCM_USE_SKINNY_GEMM")
+        else not on_rdna4()
+    )
+    skinny_gemm_enabled = (
+        skinny_wanted
         and (on_gfx9() or on_gfx1x())
         # build (gfx9/gfx11 ISA); fall back to torch GEMM there.
         # TODO GFX1250: Include once skinny GEMM is supported on gfx1250
