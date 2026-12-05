@@ -312,13 +312,19 @@ class RocmOctaveRdna4AttentionImpl(AttentionImpl):
             )
         if ndt < n:
             nd = md.num_decodes
-            reqs = md.query_start_loc.numel() - 1
+            # query_start_loc is pre-allocated for graph slots and can be
+            # longer than seq_lens, which is sliced to num_reqs_padded. Taking
+            # reqs from the longer array left starts and lengths disagreeing,
+            # which the kernel rejects because both are sized from reqs.
+            reqs = min(md.query_start_loc.numel() - 1, md.seq_lens.numel())
             self._run(
                 out[ndt:],
                 q[ndt:],
                 kv_cache,
                 md.block_table[nd:reqs],
-                md.query_start_loc[nd:] - ndt,
+                # Bound the slice like block_table and seq_lens, because an
+                # open end keeps whatever padding the buffer carried.
+                md.query_start_loc[nd:reqs + 1] - ndt,
                 md.seq_lens[nd:reqs],
                 key=key[ndt:n].view(n - ndt, self.num_kv_heads, self.head_size),
                 value=value[ndt:n].view(n - ndt, self.num_kv_heads, self.head_size),
