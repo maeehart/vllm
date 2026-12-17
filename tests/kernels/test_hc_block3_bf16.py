@@ -5,7 +5,7 @@
 import pytest
 import torch
 
-from vllm.models.qwen4_exp.amd.rocm_hc_block import rocm_hc_block3
+from vllm.models.qwen4_exp.amd.rocm_hc_block import _ref, rocm_hc_block3
 from vllm.platforms import current_platform
 
 
@@ -33,19 +33,8 @@ def test_matches_reference(m: int) -> None:
     wd = torch.randn((272, 8192), dtype=torch.bfloat16, device=dev)
     wu = torch.randn((8192, 256), dtype=torch.bfloat16, device=dev)
     got = rocm_hc_block3(res, out, inj, wn, wd, wu, 4, 1e-6)
-    # Reference path is the existing Triton + linear chain.
-    from vllm.models.qwen4_exp.amd.hyperconnection import (
-        GatedResidual,
-        HyperConnectionConfig,
-    )
-
-    ref_h, ref_xn = (
-        torch.ops.vllm.hc_combine_norm(res, out, inj, wn, 1e-6, 4)
-        if hasattr(torch.ops.vllm, "hc_combine_norm")
-        else (None, None)
-    )
-    assert got[0].shape == (m, 8192)
-    assert got[1].shape == (m, 2048)
-    assert got[2].shape == (m, 4)
-    assert torch.isfinite(got[0]).all() and torch.isfinite(got[1]).all()
-    assert torch.isfinite(got[2]).all()
+    ref = _ref(res, out, inj, wn, wd, wu, 4, 1e-6)
+    for g, r in zip(got, ref):
+        assert g.shape == r.shape and g.dtype == r.dtype
+        assert torch.isfinite(g).all()
+        torch.testing.assert_close(g, r, rtol=8e-3, atol=8e-3)
