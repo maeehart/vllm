@@ -12,6 +12,8 @@
 #include <cuda_runtime.h>
 #include <hip/hip_runtime.h>
 
+#include <tuple>
+
 #include "core/cuda_compat.h"
 #include "core/utils.hpp"
 #include "ops_stable.h"
@@ -100,7 +102,7 @@ __global__ void k_gdn_inproj_bf16(
 
 }  // namespace
 
-std::vector<torch::stable::Tensor> gdn_inproj_bf16(
+std::tuple<torch::stable::Tensor, torch::stable::Tensor> gdn_inproj_bf16(
     const torch::stable::Tensor& x, const torch::stable::Tensor& w_qkvz,
     const torch::stable::Tensor& w_ba) {
   STD_TORCH_CHECK(x.is_cuda() && w_qkvz.is_cuda() && w_ba.is_cuda(),
