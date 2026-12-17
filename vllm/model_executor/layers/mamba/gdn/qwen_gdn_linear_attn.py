@@ -1758,7 +1758,35 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         # Part 1: Input Projection
         # ============================================================
         qkvz_in = hidden_states if qkvz_input is None else qkvz_input
-        if self._ba_stream is None:
+        fused_small_proj = None
+        if (
+            qkvz_input is None
+            and hidden_states.dim() == 2
+            and hidden_states.dtype == torch.bfloat16
+            and hidden_states.shape[1] == 2048
+            and hidden_states.is_contiguous()
+            and self.in_proj_qkvz.weight.dtype == torch.bfloat16
+            and self.in_proj_qkvz.weight.shape == (6144, 2048)
+            and self.in_proj_qkvz.weight.is_contiguous()
+            and self.in_proj_ba.weight.dtype == torch.bfloat16
+            and self.in_proj_ba.weight.shape == (32, 2048)
+            and self.in_proj_ba.weight.is_contiguous()
+        ):
+            from vllm.platforms.rocm import on_rdna4
+
+            if on_rdna4():
+                from vllm.model_executor.layers.mamba.gdn.rocm_gdn_inproj import (
+                    rocm_gdn_inproj,
+                )
+
+                fused_small_proj = rocm_gdn_inproj(
+                    hidden_states,
+                    self.in_proj_qkvz.weight,
+                    self.in_proj_ba.weight,
+                )
+        if fused_small_proj is not None:
+            mixed_qkvz, ba = fused_small_proj
+        elif self._ba_stream is None:
             mixed_qkvz, _ = self.in_proj_qkvz(qkvz_in)
             ba, _ = self.in_proj_ba(hidden_states)
         else:
