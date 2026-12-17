@@ -58,6 +58,15 @@ void wvSplitKQ(const torch::stable::Tensor& in_a,
                const torch::stable::Tensor& scale_a,
                const torch::stable::Tensor& scale_b, const int64_t CuCount);
 
+#ifdef VLLM_ROCM_GFX1201
+std::tuple<torch::stable::Tensor, torch::stable::Tensor> moe_decode_shared_bf16(
+    const torch::stable::Tensor& x, const torch::stable::Tensor& w_gate,
+    const torch::stable::Tensor& w13, const torch::stable::Tensor& s13,
+    const torch::stable::Tensor& w2, const torch::stable::Tensor& s2,
+    const torch::stable::Tensor& s_gu, const torch::stable::Tensor& s_down,
+    const torch::stable::Tensor& s_gate);
+#endif
+
 // Paged attention, registered by torch_bindings_stable.cpp.
 
 void paged_attention(

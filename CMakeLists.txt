@@ -1071,6 +1071,12 @@ if(VLLM_GPU_LANG STREQUAL "CUDA" OR VLLM_GPU_LANG STREQUAL "HIP")
       list(APPEND VLLM_STABLE_EXT_SRC "csrc/rocm/rdna_registry.cu")
     endif()
 
+    set(VLLM_ROCM_HAS_GFX1201 OFF)
+    if(VLLM_GPU_ARCHES MATCHES "gfx120[01]")
+      set(VLLM_ROCM_HAS_GFX1201 ON)
+      list(APPEND VLLM_STABLE_EXT_SRC "csrc/rocm/moe_decode_shared_bf16.cu")
+    endif()
+
     # Registrations of the ROCm ops built into _C_stable_libtorch, in the
     # _rocm_C namespace.
     list(APPEND VLLM_STABLE_EXT_SRC "csrc/rocm/torch_bindings_stable.cpp")
@@ -1128,6 +1134,9 @@ if(VLLM_GPU_LANG STREQUAL "CUDA" OR VLLM_GPU_LANG STREQUAL "HIP")
   endif()
   if(VLLM_ROCM_HAS_GFX11)
     target_compile_definitions(_C_stable_libtorch PRIVATE VLLM_ROCM_GFX11)
+  endif()
+  if(VLLM_ROCM_HAS_GFX1201)
+    target_compile_definitions(_C_stable_libtorch PRIVATE VLLM_ROCM_GFX1201)
   endif()
 
   # Set TORCH_TARGET_VERSION for stable ABI compatibility.

@@ -981,6 +981,17 @@ class MoERunner(MoERunnerInterface):
         Returns routed output, optionally paired with shared-expert output. A
         fused consumer may request the routed output in deferred-finalize form.
         """
+        try:
+            from vllm.model_executor.layers.fused_moe.runner.rocm_moe_shared import (
+                maybe_rocm_moe_impl,
+            )
+
+            _rocm_r = maybe_rocm_moe_impl(self, hidden_states, shared_experts_input)
+            if _rocm_r is not None:
+                return _rocm_r
+        except Exception:
+            pass
+
         # TODO(bnell): this can be removed after MK migration is complete.
         self.routed_experts._ensure_moe_quant_config_init()
 

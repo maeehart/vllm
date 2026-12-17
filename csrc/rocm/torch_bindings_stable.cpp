@@ -57,6 +57,12 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_rocm_C, rocm_ops) {
       "swmmacGEMM(Tensor in_a, Tensor in_b, "
       "Tensor? in_bias, int logical_M, int CuCount) -> Tensor");
 #endif  // VLLM_SKIP_SKINNY_GEMMS
+#ifdef VLLM_ROCM_GFX1201
+  rocm_ops.def(
+      "moe_decode_shared_bf16(Tensor x, Tensor w_gate, Tensor w13, Tensor s13, "
+      "Tensor w2, Tensor s2, Tensor s_gu, Tensor s_down, Tensor s_gate) -> "
+      "(Tensor, Tensor)");
+#endif
 
   // Compute the attention between an input query and the cached
   // keys/values using PagedAttention.
@@ -158,6 +164,9 @@ STABLE_TORCH_LIBRARY_IMPL(_rocm_C, CUDA, rocm_ops) {
   rocm_ops.impl("wvSplitKQ", TORCH_BOX(&wvSplitKQ));
   rocm_ops.impl("swmmacGEMM", TORCH_BOX(&swmmacGEMM));
 #endif  // VLLM_SKIP_SKINNY_GEMMS
+#ifdef VLLM_ROCM_GFX1201
+  rocm_ops.impl("moe_decode_shared_bf16", TORCH_BOX(&moe_decode_shared_bf16));
+#endif
   rocm_ops.impl("paged_attention", TORCH_BOX(&paged_attention));
 #ifdef VLLM_ROCM_GFX1100
   rocm_ops.impl("mxfp4_w4a8_gemv_rdna3", TORCH_BOX(&mxfp4_w4a8_gemv_rdna3));
