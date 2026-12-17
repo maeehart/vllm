@@ -260,6 +260,38 @@ class GatedResidual(nn.Module):
         module's input RMSNorm.
         """
         if (
+            self.use_combine
+            and self.hc_lowrank == 256
+            and self.hc_count == 4
+            and self.hidden_size == 2048
+            and isinstance(self.input_mix_weight_up, ReplicatedLinear)
+            and isinstance(
+                self.input_mix_weight_down_block_inject, MergedColumnParallelLinear
+            )
+            and self.hc_norm.weight.dtype == torch.bfloat16
+            and self.input_mix_weight_up.weight.dtype == torch.bfloat16
+            and self.input_mix_weight_down_block_inject.weight.dtype == torch.bfloat16
+            and self.hc_norm.weight.numel() == 8192
+            and self.input_mix_weight_up.weight.shape == (8192, 256)
+            and self.input_mix_weight_down_block_inject.weight.shape == (272, 8192)
+        ):
+            from vllm.platforms.rocm import on_rdna4
+
+            if on_rdna4():
+                from vllm.models.qwen4_exp.amd.rocm_hc_block import rocm_hc_block3
+
+                return rocm_hc_block3(
+                    hidden_states,
+                    prev_block_output,
+                    prev_injection,
+                    self.hc_norm.weight,
+                    self.input_mix_weight_down_block_inject.weight,
+                    self.input_mix_weight_up.weight,
+                    self.hc_count,
+                    self.config.rms_norm_eps,
+                )
+
+        if (
             self.hc_two_stage_max_tokens
             # LoRA wraps the projections after __init__, and the op reads their
             # weights directly, which would skip the adapter's delta.
