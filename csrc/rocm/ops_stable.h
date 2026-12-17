@@ -58,6 +58,11 @@ void wvSplitKQ(const torch::stable::Tensor& in_a,
                const torch::stable::Tensor& scale_a,
                const torch::stable::Tensor& scale_b, const int64_t CuCount);
 
+#ifdef VLLM_ROCM_GFX1201
+torch::stable::Tensor small_linear_bf16(const torch::stable::Tensor& x,
+                                        const torch::stable::Tensor& w);
+#endif
+
 // Paged attention, registered by torch_bindings_stable.cpp.
 
 void paged_attention(

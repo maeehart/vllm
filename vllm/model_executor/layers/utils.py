@@ -497,6 +497,23 @@ def rocm_unquantized_gemm_impl(
 
     from vllm.platforms.rocm import on_gfx1x, on_gfx9, on_gfx11, on_gfx950, on_rdna4
 
+    if (
+        on_rdna4()
+        and x.dim() == 2
+        and x.dtype == torch.bfloat16
+        and weight.dtype == torch.bfloat16
+        and bias is None
+        and x.is_contiguous()
+        and weight.is_contiguous()
+        and x.shape[1] == 2048
+        and weight.shape[1] == 2048
+    ):
+        from vllm.model_executor.layers.rocm_small_linear import (
+            rocm_small_linear_k2048,
+        )
+
+        return rocm_small_linear_k2048(x, weight)
+
     n = x.numel() // x.size(-1)
     m = weight.shape[0]
     k = weight.shape[1]
